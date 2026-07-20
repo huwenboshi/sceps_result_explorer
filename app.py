@@ -1,0 +1,176 @@
+import os
+import numpy as np
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+st.set_page_config(page_title="scEPS Result Explorer", layout="wide")
+
+DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
+
+STATISTICS = ["OMEGA_GWAS", "OMEGA_CONTROL", "OMEGA_REST", "OMEGA_OVERALL"]
+
+STAT_LABELS = {
+    "OMEGA_GWAS": "ω²_gwas",
+    "OMEGA_CONTROL": "ω²_ctrl",
+    "OMEGA_REST": "ω²_rest",
+    "OMEGA_OVERALL": "ω²_overall",
+}
+
+DATASET_CONFIG = {
+    "SEAAD": {
+        "label_col": "Subclass",
+        "hover_cols": ["Class", "Subclass", "Supertype"],
+    },
+    "TGen": {
+        "label_col": "meta_manualAnnotation1",
+        "hover_cols": ["cellCompartment", "meta_manualAnnotation1"],
+    },
+    "ROSMAP": {
+        "label_col": "cell.type",
+        "hover_cols": ["cell.type", "state"],
+    },
+}
+
+
+def get_dataset_prefix(filename):
+    for prefix in DATASET_CONFIG:
+        if filename.startswith(prefix):
+            return prefix
+    return None
+
+
+def list_data_files():
+    files = sorted(f for f in os.listdir(DATA_DIR) if f.endswith(".txt.gz"))
+    return files
+
+
+@st.cache_data(show_spinner="Loading data...")
+def load_data(filename):
+    path = os.path.join(DATA_DIR, filename)
+    prefix = get_dataset_prefix(filename)
+    config = DATASET_CONFIG[prefix]
+
+    cols_needed = [
+        "CELL", "UMAP_1", "UMAP_2",
+    ]
+    for stat in STATISTICS:
+        cols_needed.extend([stat, f"SE_{stat}", f"P_Z_{stat}"])
+    cols_needed.extend(config["hover_cols"])
+
+    df = pd.read_csv(path, sep="\t", usecols=lambda c: c in cols_needed)
+    return df
+
+
+def build_figure(df, stat, config, downsample_n=None):
+    if downsample_n and downsample_n < len(df):
+        df = df.sample(n=downsample_n, random_state=42)
+
+    se_col = f"SE_{stat}"
+    p_col = f"P_Z_{stat}"
+
+    max_abs = np.percentile(np.abs(df[stat].dropna()), 99.5)
+
+    hover_parts = [
+        f"<b>{STAT_LABELS[stat]}</b>: %{{customdata[0]:.4e}}<br>",
+        f"<b>SE</b>: %{{customdata[1]:.4e}}<br>",
+        f"<b>p-value</b>: %{{customdata[2]:.4e}}<br>",
+        "<br>",
+    ]
+    custom_cols = [stat, se_col, p_col]
+    for i, col in enumerate(config["hover_cols"]):
+        hover_parts.append(f"<b>{col}</b>: %{{customdata[{i + 3}]}}<br>")
+        custom_cols.append(col)
+
+    customdata = df[custom_cols].values
+    hovertemplate = "".join(hover_parts) + "<extra></extra>"
+
+    fig = go.Figure()
+
+    fig.add_trace(go.Scattergl(
+        x=df["UMAP_1"],
+        y=df["UMAP_2"],
+        mode="markers",
+        marker=dict(
+            size=1.5,
+            color=df[stat],
+            colorscale="RdBu_r",
+            cmin=-max_abs,
+            cmax=max_abs,
+            colorbar=dict(title=STAT_LABELS[stat], thickness=15),
+            opacity=0.7,
+        ),
+        customdata=customdata,
+        hovertemplate=hovertemplate,
+    ))
+
+    label_col = config["label_col"]
+    centroids = df.groupby(label_col)[["UMAP_1", "UMAP_2"]].median()
+    for ct, row in centroids.iterrows():
+        fig.add_annotation(
+            x=row["UMAP_1"],
+            y=row["UMAP_2"],
+            text=f"<b>{ct}</b>",
+            showarrow=False,
+            font=dict(size=9, color="black"),
+            bgcolor="rgba(255,255,255,0.6)",
+            borderpad=1,
+        )
+
+    fig.update_layout(
+        xaxis=dict(title="UMAP 1", showgrid=False, zeroline=False),
+        yaxis=dict(title="UMAP 2", showgrid=False, zeroline=False),
+        plot_bgcolor="white",
+        width=900,
+        height=700,
+        margin=dict(l=40, r=40, t=50, b=40),
+    )
+
+    return fig
+
+
+def main():
+    st.title("scEPS Result Explorer")
+
+    files = list_data_files()
+    if not files:
+        st.error(f"No data files found in {DATA_DIR}")
+        return
+
+    with st.sidebar:
+        st.header("Settings")
+
+        selected_file = st.selectbox("Dataset", files)
+
+        selected_stat = st.radio(
+            "Statistic",
+            STATISTICS,
+            format_func=lambda s: STAT_LABELS[s],
+        )
+
+        prefix = get_dataset_prefix(selected_file)
+        config = DATASET_CONFIG[prefix]
+
+        df = load_data(selected_file)
+        n_cells = len(df)
+
+        st.markdown(f"**Cells**: {n_cells:,}")
+
+        downsample_n = None
+        if n_cells > 200_000:
+            use_downsample = st.checkbox("Downsample for performance", value=False)
+            if use_downsample:
+                downsample_n = st.slider(
+                    "Number of cells to display",
+                    min_value=50_000,
+                    max_value=n_cells,
+                    value=min(200_000, n_cells),
+                    step=50_000,
+                )
+
+    fig = build_figure(df, selected_stat, config, downsample_n)
+    st.plotly_chart(fig, use_container_width=True)
+
+
+if __name__ == "__main__":
+    main()
