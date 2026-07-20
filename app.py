@@ -8,13 +8,22 @@ st.set_page_config(page_title="scEPS Result Explorer", layout="wide")
 
 DATA_DIR = os.path.join(os.path.dirname(__file__), "data")
 
-STATISTICS = ["OMEGA_GWAS", "OMEGA_CONTROL", "OMEGA_REST", "OMEGA_OVERALL"]
+STATISTICS = ["OMEGA_DIFF", "OMEGA_GWAS", "OMEGA_CONTROL", "OMEGA_REST", "OMEGA_OVERALL"]
 
 STAT_LABELS = {
-    "OMEGA_GWAS": "ω²_gwas",
-    "OMEGA_CONTROL": "ω²_ctrl",
-    "OMEGA_REST": "ω²_rest",
-    "OMEGA_OVERALL": "ω²_overall",
+    "OMEGA_GWAS": "ω²<sub>gwas</sub>",
+    "OMEGA_CONTROL": "ω²<sub>ctrl</sub>",
+    "OMEGA_REST": "ω²<sub>rest</sub>",
+    "OMEGA_OVERALL": "ω²<sub>overall</sub>",
+    "OMEGA_DIFF": "<i>d</i>",
+}
+
+STAT_LABELS_PLAIN = {
+    "OMEGA_GWAS": "ω² gwas",
+    "OMEGA_CONTROL": "ω² ctrl",
+    "OMEGA_REST": "ω² rest",
+    "OMEGA_OVERALL": "ω² overall",
+    "OMEGA_DIFF": "d",
 }
 
 DATASET_CONFIG = {
@@ -40,9 +49,27 @@ def get_dataset_prefix(filename):
     return None
 
 
+FILE_ORDER = [
+    "SEAAD_CS",
+    "SEAAD_ADPRS",
+    "SEAAD_MSPRS",
+    "SEAAD_PDPRS",
+    "TGen_IPF.",
+    "TGen_IPFPRS",
+    "TGen_COPDPRS",
+    "TGen_FEV1FVC",
+    "ROSMAP_CS",
+]
+
+
 def list_data_files():
-    files = sorted(f for f in os.listdir(DATA_DIR) if f.endswith(".txt.gz"))
-    return files
+    all_files = [f for f in os.listdir(DATA_DIR) if f.endswith(".txt.gz")]
+    ordered = []
+    for prefix in FILE_ORDER:
+        for f in all_files:
+            if f.startswith(prefix) and f not in ordered:
+                ordered.append(f)
+    return ordered
 
 
 @st.cache_data(show_spinner="Loading data...")
@@ -62,7 +89,7 @@ def load_data(filename):
     return df
 
 
-def build_figure(df, stat, config, downsample_n=None):
+def build_figure(df, stat, config, filename, dot_size=1.5, downsample_n=None):
     if downsample_n and downsample_n < len(df):
         df = df.sample(n=downsample_n, random_state=42)
 
@@ -92,7 +119,7 @@ def build_figure(df, stat, config, downsample_n=None):
         y=df["UMAP_2"],
         mode="markers",
         marker=dict(
-            size=1.5,
+            size=dot_size,
             color=df[stat],
             colorscale="RdBu_r",
             cmin=-max_abs,
@@ -118,12 +145,13 @@ def build_figure(df, stat, config, downsample_n=None):
         )
 
     fig.update_layout(
+        title=dict(text=f"{filename} — {STAT_LABELS[stat]}", x=0.5),
         xaxis=dict(title="UMAP 1", showgrid=False, zeroline=False),
         yaxis=dict(title="UMAP 2", showgrid=False, zeroline=False),
         plot_bgcolor="white",
         width=900,
         height=700,
-        margin=dict(l=40, r=40, t=50, b=40),
+        margin=dict(l=40, r=40, t=80, b=40),
     )
 
     return fig
@@ -140,12 +168,15 @@ def main():
     with st.sidebar:
         st.header("Settings")
 
-        selected_file = st.selectbox("Dataset", files)
+        def format_filename(f):
+            return f.split(".")[0].replace("_", "-")
+
+        selected_file = st.selectbox("Dataset", files, format_func=format_filename)
 
         selected_stat = st.radio(
             "Statistic",
             STATISTICS,
-            format_func=lambda s: STAT_LABELS[s],
+            format_func=lambda s: STAT_LABELS_PLAIN[s],
         )
 
         prefix = get_dataset_prefix(selected_file)
@@ -155,6 +186,8 @@ def main():
         n_cells = len(df)
 
         st.markdown(f"**Cells**: {n_cells:,}")
+
+        dot_size = st.slider("Dot size", min_value=0.5, max_value=10.0, value=1.5, step=0.5)
 
         downsample_n = None
         if n_cells > 200_000:
@@ -168,7 +201,7 @@ def main():
                     step=50_000,
                 )
 
-    fig = build_figure(df, selected_stat, config, downsample_n)
+    fig = build_figure(df, selected_stat, config, selected_file, dot_size, downsample_n)
     st.plotly_chart(fig, use_container_width=True)
 
 
