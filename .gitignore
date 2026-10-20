@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .streamlit/
 .DS_Store
+
+# Derived Parquet cache, rebuilt with `python prepare_data.py`
+data/parquet/

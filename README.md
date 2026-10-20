@@ -10,6 +10,43 @@ Interactive Streamlit app for visualizing single-cell scEPS statistics on UMAP p
 - Cell type labels displayed at cluster centroids
 - Optional downsampling for large datasets (>200k cells)
 
+## Performance
+
+The explorer plots up to 1.2M cells, which used to make it slow to launch and
+prone to killing the browser tab. Measured on the 1.2M-cell `SEAAD_CS` dataset:
+
+| | before | after |
+| --- | --- | --- |
+| Initial launch | 25.2 s | 3.2 s |
+| Switch statistic | 13.2 s | 1.9 s |
+| Change dot size | 12.4 s | 1.7 s |
+| Figure sent to browser | 136 MB | 19 MB |
+| DataFrame in memory | 529 MB | 87 MB |
+
+Four things get it there:
+
+1. **Parquet cache.** `prepare_data.py` converts each `.txt.gz` into
+   `data/parquet/*.parquet`, keeping only the plotted columns as float32 and
+   categoricals. Loading the largest table drops from ~8 s to ~0.3 s. The
+   cache is derived data and is gitignored; rebuild it with
+   `python prepare_data.py --force` whenever the `.txt.gz` files change.
+2. **Fewer columns.** The source tables carry 55+ columns; the app plots 20 of
+   them. The `CELL` barcode column in particular cost ~100 MB per dataset and
+   was never displayed.
+3. **A cap on rendered points.** Every plotted point costs roughly 110 bytes of
+   JSON on the wire. Plotting all 1.2M cells produced a 136 MB figure on *every*
+   redraw, which is what made the tab hang or crash. The app now subsamples to
+   150,000 points for display by default, with a "Render all" checkbox to opt
+   out. Colour limits and cell-type label positions are still computed from all
+   cells, so the thinned view is not misleading.
+4. **Caching the derived values.** The subsample, the colour limits and the
+   cell-type centroids are cached per dataset, so changing the statistic or the
+   dot size no longer recomputes them over a million rows. Zoom and pan are also
+   preserved across those changes.
+
+If interaction still feels sluggish, lower **Cells to display** in the sidebar;
+25,000 points redraws essentially instantly.
+
 ## Local Setup
 
 ```bash
@@ -25,11 +62,17 @@ source venv/bin/activate  # Linux/Mac
 # 3. Install dependencies
 pip install -r requirements.txt
 
-# 4. Run the app
+# 4. Build the Parquet cache (one-time, ~20s for all datasets)
+python prepare_data.py
+
+# 5. Run the app
 streamlit run app.py
 ```
 
 The app will open at `http://localhost:8501`.
+
+Step 4 is optional — the app falls back to reading the `.txt.gz` files directly —
+but it is what makes dataset loading fast. See [Performance](#performance).
 
 ## Deploying on GitHub + Streamlit Community Cloud
 
@@ -40,7 +83,7 @@ cd sceps-result-explorer
 
 # Initialize git (if not already)
 git init
-git add app.py requirements.txt README.md .gitignore data/
+git add app.py sceps_data.py prepare_data.py requirements.txt README.md .gitignore data/
 git commit -m "Initial commit: scEPS Result Explorer"
 
 # Create the repo on GitHub (requires gh CLI)
@@ -76,7 +119,13 @@ git push -u origin main
 
 The app will be available at `https://<your-app-name>.streamlit.app`.
 
-**Important**: Streamlit Community Cloud has resource limits (1 GB RAM). The largest datasets (1.2M cells) may require downsampling to stay within limits. For production use with full datasets, consider deploying on a VM or container service instead.
+**Important**: Streamlit Community Cloud has resource limits (1 GB RAM). The
+slim column selection keeps the 1.2M-cell dataset to ~87 MB in memory and the
+data cache holds at most three datasets at a time, so this now fits — but the
+`data/parquet/` cache is gitignored, so a Cloud deployment will fall back to
+parsing the `.txt.gz` files on first load (several seconds per dataset). To get
+the fast path on Cloud, either commit `data/parquet/` via LFS instead of the
+`.txt.gz` files, or run `prepare_data.py` as part of your startup.
 
 ### Alternative: Deploy on a VM / Server
 
